@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 from fastapi import FastAPI, APIRouter, Depends, HTTPException, UploadFile, File, Form, Response, Request, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text, func
@@ -26,17 +26,122 @@ from .seed_data import seed_database, DEFAULT_USERS, PROWORK_52_STEPS
 from .excel_handler import generate_checklist_excel, parse_checklist_excel, generate_checklist_template
 from .auth import hash_password, verify_password, create_access_token, require_auth
 
-app = FastAPI(
-    title="QC KENYA - API de Control de Calidad Industrial",
-    description="Sistema de Flujo en Cadena (Pipeline) para Control de Calidad de Computadoras KENYA",
-    version="2.0.0"
+STATIC_DIR = os.path.abspath(
+    os.getenv("STATIC_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 )
 
-# Logger HTTP para Dokploy
+def _is_production_env() -> bool:
+    env_val = (os.getenv("ENV") or os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env_val in ("dev", "development", "local", "test", "testing"):
+        return False
+    if env_val in ("prod", "production"):
+        return True
+    if (os.getenv("ENABLE_DOCS") or "").strip().lower() in ("1", "true", "yes"):
+        return False
+    db_url = (os.getenv("DATABASE_URL") or "").lower()
+    has_domain = bool(os.getenv("DOMAIN"))
+    return ("postgres" in db_url) or has_domain or os.path.exists(STATIC_DIR)
+
+IS_PRODUCTION = _is_production_env()
+
+PRIVACY_HEADERS = {
+    "X-Robots-Tag": "noindex, nofollow, noarchive, nosnippet, noimageindex",
+    "Referrer-Policy": "no-referrer",
+}
+
+ROBOTS_TXT_CONTENT = "\n".join([
+    "User-agent: Googlebot",
+    "Disallow: /",
+    "",
+    "User-agent: GPTBot",
+    "Disallow: /",
+    "",
+    "User-agent: ClaudeBot",
+    "Disallow: /",
+    "",
+    "User-agent: PerplexityBot",
+    "Disallow: /",
+    "",
+    "User-agent: Google-Extended",
+    "Disallow: /",
+    "",
+    "User-agent: CCBot",
+    "Disallow: /",
+    "",
+    "User-agent: Bytespider",
+    "Disallow: /",
+    "",
+    "User-agent: Bingbot",
+    "Disallow: /",
+    "",
+    "User-agent: ChatGPT-User",
+    "Disallow: /",
+    "",
+    "User-agent: OAI-SearchBot",
+    "Disallow: /",
+    "",
+    "User-agent: anthropic-ai",
+    "Disallow: /",
+    "",
+    "User-agent: *",
+    "Disallow: /",
+    "",
+])
+
+# Crawlers web, bots IA y scrapers dedicados; no afecta clientes HTTP B2B/webhooks en /api/
+WEB_AI_CRAWLER_UA_RE = re.compile(
+    r"(googlebot|adsbot-google|mediapartners-google|apis-google|google-extended|"
+    r"gptbot|chatgpt-user|oai-searchbot|claudebot|claude-web|anthropic-ai|"
+    r"perplexitybot|perplexity-user|ccbot|bytespider|bytedance|"
+    r"bingbot|msnbot|adidxbot|slurp|duckduckbot|baiduspider|yandexbot|yandeximages|sogou|exabot|"
+    r"applebot|qwantify|seznambot|petalbot|facebookbot|facebot|meta-externalagent|meta-externalfetcher|"
+    r"amazonbot|cohere-ai|youbot|diffbot|omgili|omgilibot|timpibot|ai2bot|webzio-extended|"
+    r"ahrefsbot|semrushbot|mj12bot|dotbot|blexbot|dataforseobot|imagesiftbot|rogerbot|megaindex|"
+    r"ia_archiver|archive\.org_bot|screaming[\s_-]?frog|scrapy|httrack|heritrix|nutch|mechanize|phantomjs|headlesschrome)",
+    re.IGNORECASE,
+)
+
+# Scrapers HTTP genéricos bloqueados solo en rutas de frontend (/ y /assets/), nunca en /api/ ni /uploads/
+FRONTEND_SCRAPER_UA_RE = re.compile(
+    r"(python-requests|python-urllib|aiohttp|libwww-perl)",
+    re.IGNORECASE,
+)
+
+app = FastAPI(
+    title="API" if IS_PRODUCTION else "QC KENYA - API de Control de Calidad Industrial",
+    description="" if IS_PRODUCTION else "Sistema de Flujo en Cadena (Pipeline) para Control de Calidad de Computadoras KENYA",
+    version="2.0.0",
+    docs_url=None if IS_PRODUCTION else "/docs",
+    redoc_url=None if IS_PRODUCTION else "/redoc",
+    openapi_url=None if IS_PRODUCTION else "/openapi.json",
+)
+
+# Privacidad Nivel 1/2 + Bloqueo de crawlers + Logger HTTP para Dokploy
 @app.middleware("http")
-async def log_requests(request: Request, call_next):
+async def privacy_and_log_requests(request: Request, call_next):
     start_time = time.time()
-    response = await call_next(request)
+    path = request.url.path.lower()
+    user_agent = request.headers.get("user-agent", "")
+
+    blocked = False
+    if path != "/robots.txt":
+        if path == "/sitemap.xml" or (path.startswith("/sitemap") and path.endswith(".xml")):
+            blocked = True
+        elif IS_PRODUCTION and path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json", "/api/docs", "/api/redoc", "/api/openapi.json"):
+            blocked = True
+        elif WEB_AI_CRAWLER_UA_RE.search(user_agent):
+            blocked = True
+        elif not (path == "/api" or path.startswith("/api/") or path.startswith("/uploads/")) and FRONTEND_SCRAPER_UA_RE.search(user_agent):
+            blocked = True
+
+    if blocked:
+        response = PlainTextResponse("Not Found", status_code=404)
+    else:
+        response = await call_next(request)
+
+    for header_key, header_val in PRIVACY_HEADERS.items():
+        response.headers[header_key] = header_val
+
     process_time = (time.time() - start_time) * 1000
     print(f"[HTTP] {request.method} {request.url.path} -> {response.status_code} ({process_time:.1f}ms)")
     return response
@@ -3753,8 +3858,14 @@ def get_order_audit_logs(order_id: str, db: Session = Depends(get_db)):
 # Registrar todas las rutas de API
 app.include_router(api_router, prefix="/api")
 
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt():
+    robots_file = os.path.join(STATIC_DIR, "robots.txt")
+    if os.path.isfile(robots_file):
+        return FileResponse(robots_file, media_type="text/plain")
+    return PlainTextResponse(ROBOTS_TXT_CONTENT, media_type="text/plain")
+
 # Servir Frontend Compilado (Vite React) de forma integrada
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "static")
 if os.path.exists(STATIC_DIR):
     assets_dir = os.path.join(STATIC_DIR, "assets")
     if os.path.exists(assets_dir):
@@ -3762,13 +3873,15 @@ if os.path.exists(STATIC_DIR):
 
     @app.get("/{full_path:path}")
     async def serve_react_app(full_path: str):
-        # Filtro estricto contra escaneos de seguridad y path traversal
+        # Filtro estricto contra escaneos de seguridad, rutas no-SPA y path traversal
         clean_path = full_path.strip().lower()
         blocked_prefixes = (".env", ".git", ".kube", ".docker", ".npmrc", ".pypirc", "actuator", "php", "wp-", "bin/", "etc/")
         blocked_extensions = (".php", ".bak", ".old", "~", ".ini", ".conf", ".sql", ".sh", ".yml", ".yaml")
         
-        # Denegar archivos ocultos, extensiones prohibidas o rutas de reconocimiento
-        if any(part.startswith(".") for part in full_path.split("/") if part) or \
+        if clean_path == "api" or clean_path.startswith("api/") or \
+           clean_path == "sitemap.xml" or (clean_path.startswith("sitemap") and clean_path.endswith(".xml")) or \
+           (IS_PRODUCTION and clean_path in ("docs", "redoc", "openapi.json")) or \
+           any(part.startswith(".") for part in full_path.split("/") if part) or \
            any(clean_path.startswith(p) or f"/{p}" in clean_path for p in blocked_prefixes) or \
            any(clean_path.endswith(ext) for ext in blocked_extensions):
             raise HTTPException(status_code=404, detail="Recurso no encontrado")
@@ -3790,4 +3903,4 @@ if os.path.exists(STATIC_DIR):
                     "Expires": "0"
                 }
             )
-        return {"message": "QC KENYA API activa", "status": "ok"}
+        return {"message": "API activa", "status": "ok"} if IS_PRODUCTION else {"message": "QC KENYA API activa", "status": "ok"}

@@ -33,6 +33,7 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-qc_admin}:${POSTGRES_PASSWORD:-KenyaQC2026Secure!}@postgres:5432/${POSTGRES_DB:-qc_kenya_db}
       PORT: 8000
       DOMAIN: ${DOMAIN:-ensamblaje.sekaitech.com.pe}
+      ENV: ${ENV:-production}
     ports:
       - "${PORT:-3015}:80"
     depends_on:

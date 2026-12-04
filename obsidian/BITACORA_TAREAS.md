@@ -15,6 +15,7 @@ Este documento es la **fuente de verdad permanente** del proyecto. Cada tarea co
 
 | Fecha | Tarea / Requerimiento | Tipo | Estado | Nota Técnica |
 | :--- | :--- | :---: | :---: | :--- |
+| **2026-12-04** | Privacidad Nivel 1 y Nivel 2: robots.txt, meta noindex, Nginx anti-crawler, headers y bloqueo Swagger/OpenAPI en prod | `feat` / `seguridad` / `privacidad` / `nginx` | ✅ Completado | [[2026-12-04-privacidad-nivel-1-y-2-anti-indexacion]] |
 | **2026-11-23** | Módulo Dedicado de Pre-ensamblado (Banco de Pruebas: 5 Pasos) con Asignación Técnica Independiente | `feat` / `checklist` / `calidad` / `estaciones` | ✅ Completado | [[2026-11-22-incorporacion-estacion-pre-ensamblado-ezent]] |
 | **2026-11-14** | Evaluación Técnica Neutral: Inspección de Calidad por IA (Gemini Flash vs Frontera vs Arquitectura Híbrida) | `evaluacion` / `ia` / `calidad` / `arquitectura` | ✅ Completado | [[2026-11-14-evaluacion-ia-inspeccion-visual-calidad]] |
 | **2026-11-13** | Fix: Corrección de Desfase Horario UTC a Hora Perú (America/Lima) en Evidencias y Registros | `fix` / `backend` / `frontend` / `tesler` | ✅ Completado | [[2026-11-13-fix-desfase-horario-utc-hora-peru]] |

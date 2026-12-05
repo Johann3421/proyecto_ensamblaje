@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from .database import engine, Base, SessionLocal, get_db
 from .models import QCUser, QCModel, QCChecklistItem, QCOrder, QCStationAssignment, QCPCUnit, QCStepLog, QCIssue, QCStepStationOverride, QCSupervisorAudit
 from .schemas import (
-    QCUserSchema, QCUserCreate, QCUserUpdate, AddUnitsRequest, ModelSchema, ChecklistItemSchema,
+    QCUserSchema, QCUserCreate, QCUserUpdate, AddUnitsRequest, ModelSchema, ChecklistItemSchema, ChecklistReorderRequest,
     OrderCreateRequest, OrderUpdateRequest, OrderDetailSchema, StationAssignmentCreate, StationAssignmentSchema,
     StepLogCreate, StepLogSchema, StepUncheckRequest,
     IssueCreate, IssueSchema,
@@ -350,8 +350,65 @@ def compute_log_dict(l: QCStepLog, prev_log: Optional[QCStepLog] = None, unit_st
         "duration_formatted": format_duration(dur)
     }
 
+def _remap_step_csv(csv_str: Optional[str], old_to_new: dict) -> Optional[str]:
+    if not csv_str:
+        return csv_str
+    parsed = []
+    for part in str(csv_str).split(","):
+        p = part.strip()
+        if p.isdigit():
+            n = int(p)
+            parsed.append(old_to_new.get(n, n))
+    if not parsed:
+        return csv_str
+    return ",".join(str(x) for x in sorted(set(parsed)))
+
+def sync_orders_on_step_remap(db: Session, model_name: str, old_to_new: dict):
+    """Mantiene sincronizados logs, fotos, incidencias, estaciones y supervisor_steps al renumerar pasos de un modelo."""
+    changed = {k: v for k, v in (old_to_new or {}).items() if k != v}
+    if not changed:
+        return
+    clean_name = model_name.strip().upper()
+    orders = db.query(QCOrder).filter(QCOrder.model_name == clean_name).all()
+    if not orders:
+        return
+    order_ids = [o.order_id for o in orders]
+    old_keys = list(changed.keys())
+
+    # Cargar en memoria antes de reasignar para evitar colisiones intermedias entre números intercambiados
+    for log_item in db.query(QCStepLog).filter(QCStepLog.order_id.in_(order_ids), QCStepLog.step_number.in_(old_keys)).all():
+        log_item.step_number = changed[log_item.step_number]
+
+    for issue_item in db.query(QCIssue).filter(QCIssue.order_id.in_(order_ids), QCIssue.step_number.in_(old_keys)).all():
+        issue_item.step_number = changed[issue_item.step_number]
+
+    for ov_item in db.query(QCStepStationOverride).filter(QCStepStationOverride.order_id.in_(order_ids), QCStepStationOverride.step_number.in_(old_keys)).all():
+        ov_item.step_number = changed[ov_item.step_number]
+
+    for ord_item in orders:
+        if ord_item.supervisor_steps:
+            ord_item.supervisor_steps = _remap_step_csv(ord_item.supervisor_steps, changed)
+
+    for st_assign in db.query(QCStationAssignment).filter(QCStationAssignment.order_id.in_(order_ids)).all():
+        if st_assign.step_numbers:
+            remapped_csv = _remap_step_csv(st_assign.step_numbers, changed)
+            st_assign.step_numbers = remapped_csv
+            nums = [int(x) for x in remapped_csv.split(",") if x.strip().isdigit()]
+        else:
+            nums = [changed.get(n, n) for n in range(st_assign.start_step, st_assign.end_step + 1)]
+        if nums:
+            st_assign.start_step = min(nums)
+            st_assign.end_step = max(nums)
+
 # Inicialización de base de datos en startup
-def canonical_resequence_model(db: Session, model_name: str) -> List[QCChecklistItem]:
+def canonical_resequence_model(
+    db: Session,
+    model_name: str,
+    priority_step_id: Optional[int] = None,
+    priority_direction: Optional[str] = None,
+    ordered_ids: Optional[List[int]] = None,
+    sync_orders: bool = False,
+) -> List[QCChecklistItem]:
     """
     Garantiza que la secuencia de pasos de un modelo sea estrictamente canónica y ordenada (Ley de Tesler):
     1. Pasos de Pre-ensamblado (is_pre_assembly=True, is_cleaning=False) ordenados de 1 a P.
@@ -362,16 +419,35 @@ def canonical_resequence_model(db: Session, model_name: str) -> List[QCChecklist
     clean_name = model_name.strip().upper()
     items = db.query(QCChecklistItem).filter(
         QCChecklistItem.model_name == clean_name
-    ).order_by(
-        QCChecklistItem.is_cleaning.asc(),
-        QCChecklistItem.is_pre_assembly.desc(),
-        QCChecklistItem.step_number.asc(),
-        QCChecklistItem.id.asc()
     ).all()
+    if not items:
+        return []
 
+    old_numbers = {it.id: it.step_number for it in items}
+    rank_map = {sid: idx for idx, sid in enumerate(ordered_ids)} if ordered_ids else {}
+
+    def _sort_key(it: QCChecklistItem):
+        block = (1 if it.is_cleaning else 0, 0 if it.is_pre_assembly else 1)
+        if rank_map:
+            custom_key = (0, rank_map[it.id]) if it.id in rank_map else (1, it.step_number)
+            return (*block, *custom_key, it.id)
+        tie = 0
+        if priority_step_id is not None and it.id == priority_step_id:
+            tie = -1 if priority_direction == "BEFORE" else 1
+        return (*block, it.step_number, tie, it.id)
+
+    items.sort(key=_sort_key)
+
+    old_to_new = {}
     for idx, it in enumerate(items, start=1):
+        prev_num = old_numbers.get(it.id, idx)
+        if prev_num != idx:
+            old_to_new[prev_num] = idx
         if it.step_number != idx:
             it.step_number = idx
+
+    if sync_orders and old_to_new:
+        sync_orders_on_step_remap(db, clean_name, old_to_new)
 
     db.commit()
     return items
@@ -573,6 +649,36 @@ def add_pre_assembly_steps_to_ezent(db: Optional[Session] = None):
         if own_session and db:
             db.close()
 
+def move_ezent_serigrafiado_first(db: Optional[Session] = None):
+    """
+    Migración one-shot idempotente: en EZENT (CYBERTEL) (orden de 63 PCs), si los últimos pasos de limpieza
+    son las verificaciones de serigrafiado, los mueve al inicio del bloque de limpieza y remapea logs/órdenes.
+    """
+    own_session = False
+    if db is None:
+        db = SessionLocal()
+        own_session = True
+    try:
+        for target_model in ("EZENT (CYBERTEL)", "EZENT"):
+            cleaning_items = db.query(QCChecklistItem).filter(
+                QCChecklistItem.model_name == target_model,
+                QCChecklistItem.is_cleaning == True
+            ).order_by(QCChecklistItem.step_number.asc(), QCChecklistItem.id.asc()).all()
+
+            serigrafiado_items = [it for it in cleaning_items if "serigrafiado" in (it.operation or "").lower()]
+            other_cleaning_items = [it for it in cleaning_items if "serigrafiado" not in (it.operation or "").lower()]
+
+            if serigrafiado_items and other_cleaning_items and cleaning_items[-len(serigrafiado_items):] == serigrafiado_items:
+                ordered_cleaning_ids = [it.id for it in (serigrafiado_items + other_cleaning_items)]
+                canonical_resequence_model(db, target_model, ordered_ids=ordered_cleaning_ids, sync_orders=True)
+                print(f"[DB Migration] Pasos de serigrafiado movidos al inicio de limpieza en {target_model} con remapeo de logs/órdenes.")
+    except Exception as e:
+        db.rollback()
+        print(f"[DB Migration Warning] Error reordenando limpieza de EZENT (CYBERTEL): {e}")
+    finally:
+        if own_session and db:
+            db.close()
+
 # Inicialización de base de datos en startup
 @app.on_event("startup")
 def startup_db_init():
@@ -587,6 +693,7 @@ def startup_db_init():
             auto_heal_checklist_sequence(db_session)
             reorder_ezent_checklist(db_session)
             add_pre_assembly_steps_to_ezent(db_session)
+            move_ezent_serigrafiado_first(db_session)
             print(f"[DB] Base de datos y orden inicial sembrada correctamente.")
             break
         except Exception as e:
@@ -1076,9 +1183,11 @@ def save_checklist_item(model_name: str, item: ChecklistItemSchema, db: Session 
         clean_val = False
 
     target_item = None
+    old_step_number = None
     if item.id:
         existing = db.query(QCChecklistItem).filter(QCChecklistItem.id == item.id).first()
         if existing:
+            old_step_number = existing.step_number
             existing.step_number = item.step_number
             existing.operation = item.operation
             existing.description = item.description
@@ -1106,11 +1215,32 @@ def save_checklist_item(model_name: str, item: ChecklistItemSchema, db: Session 
 
     db.commit()
     db.refresh(target_item)
-    
-    # Auto-resecuenciación canónica garantizada: Pre-ensamblado 1..P, Ensamblaje P+1..K y Limpieza K+1..Total
-    canonical_resequence_model(db, clean_name)
+
+    # Priorizar posición deseada por el admin al insertar/mover y sincronizar órdenes activas
+    priority_dir = "BEFORE" if (old_step_number is None or item.step_number <= old_step_number) else "AFTER"
+    canonical_resequence_model(
+        db,
+        clean_name,
+        priority_step_id=target_item.id,
+        priority_direction=priority_dir,
+        sync_orders=True,
+    )
     db.refresh(target_item)
     return target_item
+
+@api_router.post("/models/{model_name}/checklist/reorder", response_model=List[ChecklistItemSchema])
+def reorder_checklist_items(model_name: str, payload: ChecklistReorderRequest, db: Session = Depends(get_db)):
+    """Reordena pasos de un modelo respetando módulos canónicos y remapeando logs/órdenes vinculadas."""
+    clean_name = model_name.strip().upper()
+    if not payload.ordered_ids:
+        return db.query(QCChecklistItem).filter(QCChecklistItem.model_name == clean_name).order_by(QCChecklistItem.step_number.asc()).all()
+    items = canonical_resequence_model(
+        db,
+        clean_name,
+        ordered_ids=payload.ordered_ids,
+        sync_orders=True,
+    )
+    return items
 
 @api_router.post("/models/{model_name}/checklist/{step_id}/set-category", response_model=ChecklistItemSchema)
 def set_step_category(model_name: str, step_id: int, category: str = Query("ASSEMBLY", description="PRE_ASSEMBLY, ASSEMBLY, or CLEANING"), db: Session = Depends(get_db)):
@@ -1131,7 +1261,7 @@ def set_step_category(model_name: str, step_id: int, category: str = Query("ASSE
         item.is_cleaning = False
 
     db.commit()
-    canonical_resequence_model(db, clean_name)
+    canonical_resequence_model(db, clean_name, sync_orders=True)
     db.refresh(item)
     return item
 
@@ -1144,7 +1274,7 @@ def delete_checklist_item(model_name: str, step_id: int, db: Session = Depends(g
     deleted_num = item.step_number
     db.delete(item)
     db.commit()
-    canonical_resequence_model(db, clean_name)
+    canonical_resequence_model(db, clean_name, sync_orders=True)
     return {"message": f"Paso #{deleted_num} eliminado y secuencia renumerada canónicamente"}
 
 @api_router.post("/models/{model_name}/checklist/{step_id}/toggle-cleaning")
@@ -1156,7 +1286,7 @@ def toggle_step_cleaning(model_name: str, step_id: int, db: Session = Depends(ge
         raise HTTPException(status_code=404, detail="Paso no encontrado")
     item.is_cleaning = not bool(item.is_cleaning)
     db.commit()
-    canonical_resequence_model(db, clean_name)
+    canonical_resequence_model(db, clean_name, sync_orders=True)
     db.refresh(item)
     return {
         "message": f"Paso #{item.step_number} marcado como {'LIMPIEZA' if item.is_cleaning else 'ENSAMBLAJE'}",

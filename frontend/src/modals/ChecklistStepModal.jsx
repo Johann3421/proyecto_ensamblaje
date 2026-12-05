@@ -53,12 +53,13 @@ export default function ChecklistStepModal({
         )}
             <div className="grid grid-cols-4 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">N°</label>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">N° (Orden)</label>
                 <input
                   type="number"
+                  min={1}
                   required
                   value={formData.step_number}
-                  onChange={(e) => setFormData({ ...formData, step_number: parseInt(e.target.value, 10) })}
+                  onChange={(e) => setFormData({ ...formData, step_number: parseInt(e.target.value, 10) || 1 })}
                   className="w-full text-xs border border-gray-300 rounded-xl p-2.5 font-bold touch-target"
                 />
               </div>

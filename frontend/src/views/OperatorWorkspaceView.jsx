@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import confetti from 'canvas-confetti';
-import { Check, CheckCircle, AlertTriangle, AlertCircle, Loader2, Play, Video, Coffee, Inbox, Shield, RefreshCw, ShieldCheck, PlayCircle, ArrowRightCircle, ClipboardList, Users, Camera, Layers, Zap, Monitor, Clock, Timer } from 'lucide-react';
+import { Check, CheckCircle, AlertTriangle, AlertCircle, Loader2, Play, Video, Coffee, Inbox, Shield, RefreshCw, ShieldCheck, PlayCircle, ArrowRightCircle, ClipboardList, Users, Camera, Layers, Zap, Monitor, Clock, Timer, Trash2, X } from 'lucide-react';
 import { API_BASE } from '../utils/api';
 import Card from '../components/Card';
 import CameraCaptureModal from '../modals/CameraCaptureModal';
@@ -61,6 +61,7 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
   const [supervisorAuditModalOpen, setSupervisorAuditModalOpen] = useState(false);
   const [activeSupervisorAudit, setActiveSupervisorAudit] = useState(supervisor_audit);
   const [showSupervisorGuide, setShowSupervisorGuide] = useState(false);
+  const [confirmRemoveImageStep, setConfirmRemoveImageStep] = useState(null);
 
   const isSupervisorUser = useMemo(() => {
     if (currentUser?.role === 'SUPERVISOR' || currentUser?.role === 'ADMIN') return true;
@@ -90,6 +91,10 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
   // Interceptar botón Atrás (Android/Móvil) para cerrar modales o volver a la PC activa
   useEffect(() => {
     return registerBackHandler(() => {
+      if (confirmRemoveImageStep) {
+        setConfirmRemoveImageStep(null);
+        return true;
+      }
       if (photoStepModal) {
         setPhotoStepModal(null);
         return true;
@@ -119,7 +124,7 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
       return false;
     });
   }, [
-    photoStepModal, supervisorPhotoStepModal, transferModalOpen,
+    confirmRemoveImageStep, photoStepModal, supervisorPhotoStepModal, transferModalOpen,
     reassignStepModalData, supervisorAuditModalOpen, isHistorical,
     units_in_station, onSelectUnit
   ]);
@@ -252,54 +257,9 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
     return displayedStationSteps.find(s => s.step_number === focusedStepNumber) || activePendingStep || displayedStationSteps[0];
   }, [displayedStationSteps, focusedStepNumber, activePendingStep]);
 
-  const handleToggleStep = async (step) => {
-    if (isHistorical) {
-      notify?.("Esta PC ya completó tu estación y está en modo histórico (solo lectura).", "info");
-      return;
-    }
-    if (isSupervisorMode) {
-      const isAlreadyVerified = supervisorDoneSteps.includes(step.step_number) || Boolean(supervisorStepLogsMap[step.step_number]);
-      if (isAlreadyVerified) {
-        // Desmarcar Visto Bueno de supervisión
-        try {
-          setSubmittingStep(step.step_number);
-          const res = await fetch(`${API_BASE}/operator/uncheck-step`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              order_id: order.order_id,
-              unit_number: active_unit.unit_number,
-              step_number: step.step_number,
-              station_number: step.origin_station_number || assignment.station_number,
-              user_id: currentUser.id,
-              user_name: currentUser.name,
-              reason: "Visto Bueno de supervisión retirado para corrección"
-            })
-          });
-          if (!res.ok) throw new Error("Error al retirar visto bueno del supervisor");
-          setSupervisorDoneSteps(prev => prev.filter(num => num !== step.step_number));
-          setCompletedSteps(prev => prev.filter(num => num !== step.step_number));
-          setSupervisorStepLogsMap(prev => {
-            const updated = { ...prev };
-            delete updated[step.step_number];
-            return updated;
-          });
-          hapticWarning();
-          notify(`↩ V°B° del Paso #${step.step_number} retirado`);
-        } catch (err) {
-          hapticError();
-          if (notify) notify(err.message || "Error al retirar supervisión", "danger");
-        } finally {
-          setSubmittingStep(null);
-        }
-      } else {
-        setSupervisorPhotoStepModal(step);
-      }
-      return;
-    }
-    const isDone = technicianDoneSteps.includes(step.step_number);
-    if (isDone) {
-      // Desmarcar paso del técnico
+  const executeUncheckStep = async (step, mode = "operator") => {
+    if (!step) return;
+    if (mode === "supervisor") {
       try {
         setSubmittingStep(step.step_number);
         const res = await fetch(`${API_BASE}/operator/uncheck-step`, {
@@ -309,36 +269,100 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
             order_id: order.order_id,
             unit_number: active_unit.unit_number,
             step_number: step.step_number,
-            station_number: assignment.station_number,
+            station_number: step.origin_station_number || assignment.station_number,
             user_id: currentUser.id,
             user_name: currentUser.name,
-            reason: "Desmarcado por operario para corrección"
+            reason: "Visto Bueno de supervisión retirado para corrección"
           })
         });
-        if (!res.ok) throw new Error("Error al desmarcar el paso");
-        setTechnicianDoneSteps(prev => prev.filter(num => num !== step.step_number));
+        if (!res.ok) throw new Error("Error al retirar visto bueno del supervisor");
+        setSupervisorDoneSteps(prev => prev.filter(num => num !== step.step_number));
         setCompletedSteps(prev => prev.filter(num => num !== step.step_number));
-        setOperatorStepLogsMap(prev => {
+        setSupervisorStepLogsMap(prev => {
           const updated = { ...prev };
           delete updated[step.step_number];
           return updated;
         });
-        setStepLogsMap(prev => {
-          const updated = { ...prev };
-          if (!supervisorStepLogsMap[step.step_number]) {
-            delete updated[step.step_number];
-          }
-          return updated;
-        });
         hapticWarning();
-        notify(`↩ Paso #${step.step_number} desmarcado`);
+        notify(`↩ Imagen y V°B° del Paso #${step.step_number} retirados`);
       } catch (err) {
         hapticError();
-        if (notify) notify(err.message || "Error al desmarcar paso", "danger");
-        else console.error("Error:", err);
+        if (notify) notify(err.message || "Error al retirar supervisión", "danger");
       } finally {
         setSubmittingStep(null);
       }
+      return;
+    }
+
+    try {
+      setSubmittingStep(step.step_number);
+      const res = await fetch(`${API_BASE}/operator/uncheck-step`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          order_id: order.order_id,
+          unit_number: active_unit.unit_number,
+          step_number: step.step_number,
+          station_number: assignment.station_number,
+          user_id: currentUser.id,
+          user_name: currentUser.name,
+          reason: "Desmarcado por operario para corrección"
+        })
+      });
+      if (!res.ok) throw new Error("Error al desmarcar el paso");
+      setTechnicianDoneSteps(prev => prev.filter(num => num !== step.step_number));
+      setCompletedSteps(prev => prev.filter(num => num !== step.step_number));
+      setOperatorStepLogsMap(prev => {
+        const updated = { ...prev };
+        delete updated[step.step_number];
+        return updated;
+      });
+      setStepLogsMap(prev => {
+        const updated = { ...prev };
+        if (!supervisorStepLogsMap[step.step_number]) {
+          delete updated[step.step_number];
+        }
+        return updated;
+      });
+      hapticWarning();
+      notify(`↩ Imagen y Paso #${step.step_number} desmarcados`);
+    } catch (err) {
+      hapticError();
+      if (notify) notify(err.message || "Error al desmarcar paso", "danger");
+      else console.error("Error:", err);
+    } finally {
+      setSubmittingStep(null);
+    }
+  };
+
+  const handleToggleStep = async (step) => {
+    if (isHistorical) {
+      notify?.("Esta PC ya completó tu estación y está en modo histórico (solo lectura).", "info");
+      return;
+    }
+    if (isSupervisorMode) {
+      const isAlreadyVerified = supervisorDoneSteps.includes(step.step_number) || Boolean(supervisorStepLogsMap[step.step_number]);
+      if (isAlreadyVerified) {
+        hapticWarning();
+        setConfirmRemoveImageStep({
+          step,
+          mode: "supervisor",
+          photoUrl: supervisorStepLogsMap[step.step_number]?.photo_url || supervisorStepLogsMap[step.step_number]?.media_url || null
+        });
+      } else {
+        setSupervisorPhotoStepModal(step);
+      }
+      return;
+    }
+    const isDone = technicianDoneSteps.includes(step.step_number);
+    if (isDone) {
+      hapticWarning();
+      const opLog = operatorStepLogsMap[step.step_number] || stepLogsMap[step.step_number];
+      setConfirmRemoveImageStep({
+        step,
+        mode: "operator",
+        photoUrl: opLog?.photo_url || opLog?.media_url || null
+      });
     } else {
       // Exigencia técnica de foto: obligatoria para todo paso por Norma QC de Calidad
       const isLastStep = lastStationStep && step.step_number === lastStationStep.step_number;
@@ -2536,6 +2560,76 @@ export default function OperatorWorkspaceView({ workspace, currentUser, onOpenMe
           )}
         </Card>
 
+        </div>
+      )}
+
+      {/* Modal Confirmación Móvil: Quitar Imagen de Evidencia (Anti-clic accidental) */}
+      {confirmRemoveImageStep && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/75 flex items-end sm:items-center justify-center sm:p-4 fade-in backdrop-blur-xs"
+          onClick={() => setConfirmRemoveImageStep(null)}
+        >
+          <div
+            className="bg-white rounded-t-3xl sm:rounded-2xl w-full sm:max-w-sm overflow-hidden shadow-2xl border border-stone-200 p-5 space-y-4 safe-area-bottom"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center flex-shrink-0">
+                <AlertTriangle className="w-6 h-6" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="text-sm font-extrabold text-stone-900 leading-snug">
+                  ¿Estás seguro de quitar la imagen?
+                </h3>
+                <p className="text-xs text-stone-600 mt-1 leading-relaxed">
+                  El <strong>Paso #{confirmRemoveImageStep.step.step_number}</strong> ({confirmRemoveImageStep.step.operation}) volverá a quedar pendiente y tendrás que volver a tomar la foto de evidencia.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveImageStep(null)}
+                className="p-1.5 text-stone-400 hover:text-stone-700 rounded-lg"
+                aria-label="Cancelar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {confirmRemoveImageStep.photoUrl && (
+              <div className="flex items-center gap-2.5 p-2 rounded-xl bg-stone-50 border border-stone-200">
+                <img
+                  src={confirmRemoveImageStep.photoUrl}
+                  alt={`Evidencia Paso ${confirmRemoveImageStep.step.step_number}`}
+                  className="w-12 h-12 rounded-lg object-cover border border-stone-300 flex-shrink-0"
+                />
+                <span className="text-[11px] font-medium text-stone-600 leading-tight">
+                  Evidencia actual guardada en este paso
+                </span>
+              </div>
+            )}
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmRemoveImageStep(null)}
+                className="flex-1 min-h-[48px] px-4 py-2.5 bg-stone-100 hover:bg-stone-200 active:scale-95 text-stone-800 font-bold text-xs rounded-xl transition touch-manipulation"
+              >
+                No, mantener
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const target = confirmRemoveImageStep;
+                  setConfirmRemoveImageStep(null);
+                  await executeUncheckStep(target.step, target.mode);
+                }}
+                className="flex-1 min-h-[48px] px-4 py-2.5 bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-bold text-xs rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition touch-manipulation"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Sí, quitar imagen</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -15,6 +15,7 @@ export default function SupervisorAuditModal({ isOpen, onClose, orderId, unitNum
   const [status, setStatus] = useState("APPROVED");
   const [notes, setNotes] = useState("");
   const [photoUrl, setPhotoUrl] = useState(null);
+  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -204,20 +205,43 @@ export default function SupervisorAuditModal({ isOpen, onClose, orderId, unitNum
                   <span className="font-bold text-amber-950 block">📸 Foto de Cumplimiento Adjunta</span>
                   <span className="text-[10px] text-amber-800">Se registrará como evidencia oficial del supervisor</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setCameraOpen(true)}
-                  className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[10px] font-bold"
-                >
-                  Cambiar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPhotoUrl(null)}
-                  className="p-1 text-gray-400 hover:text-rose-600 rounded"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                {confirmRemovePhoto ? (
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-bold text-rose-800">¿Quitar?</span>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemovePhoto(false)}
+                      className="px-2 py-1 bg-white border border-stone-300 text-stone-700 rounded text-[10px] font-bold"
+                    >
+                      No
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setPhotoUrl(null); setConfirmRemovePhoto(false); }}
+                      className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold"
+                    >
+                      Sí
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setCameraOpen(true)}
+                      className="px-2 py-1 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-lg text-[10px] font-bold"
+                    >
+                      Cambiar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRemovePhoto(true)}
+                      className="p-1.5 text-gray-500 hover:text-rose-600 rounded"
+                      title="Quitar imagen"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
               <button

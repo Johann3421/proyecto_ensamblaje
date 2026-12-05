@@ -66,6 +66,9 @@ class ChecklistItemSchema(BaseModel):
     class Config:
         from_attributes = True
 
+class ChecklistReorderRequest(BaseModel):
+    ordered_ids: List[int]
+
 class ModelSchema(BaseModel):
     id: Optional[int] = None
     name: str

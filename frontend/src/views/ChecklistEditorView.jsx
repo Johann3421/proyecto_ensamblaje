@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Check, AlertTriangle, Plus, Edit, Download, Upload, Loader2, Shield, ShieldCheck, FileText, PlusCircle, Image as ImageIcon, Search, ChevronDown, ChevronUp, ClipboardList, Wrench, Trash2, RotateCcw, Trash, Layers, Settings, MoreVertical, CheckCircle2, Cpu } from 'lucide-react';
+import { Check, AlertTriangle, Plus, Edit, Download, Upload, Loader2, Shield, ShieldCheck, FileText, PlusCircle, Image as ImageIcon, Search, ChevronDown, ChevronUp, ClipboardList, Wrench, Trash2, RotateCcw, Trash, Layers, Settings, MoreVertical, CheckCircle2, Cpu, ArrowUp, ArrowDown, ChevronsUp, GripVertical } from 'lucide-react';
 import { API_BASE } from '../utils/api';
 import Badge from '../components/Badge';
 import Card from '../components/Card';
@@ -36,6 +36,8 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
   const [processingAction, setProcessingAction] = useState(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [showDiagnosticDetails, setShowDiagnosticDetails] = useState(false);
+  const [reordering, setReordering] = useState(false);
+  const [draggedStep, setDraggedStep] = useState(null);
   const toolsMenuRef = useRef(null);
 
   const handleSelectModel = (modelName) => {
@@ -270,6 +272,38 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
     }
   };
 
+  const submitSectionOrder = async (orderedSectionSteps) => {
+    if (!orderedSectionSteps || orderedSectionSteps.length === 0) return;
+    try {
+      setReordering(true);
+      const ordered_ids = orderedSectionSteps.map(s => s.id).filter(Boolean);
+      const res = await fetch(`${API_BASE}/models/${encodeURIComponent(selectedModel)}/checklist/reorder`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ordered_ids })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "Error al cambiar el orden de los pasos");
+      }
+      notify?.("Orden de pasos actualizado", "success");
+      loadSteps();
+      onRefreshModels?.();
+    } catch (err) {
+      notify?.("Error: " + err.message, "danger");
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const handleMoveStep = (sectionList, fromIdx, toIdx) => {
+    if (!sectionList || toIdx < 0 || toIdx >= sectionList.length || fromIdx === toIdx) return;
+    const next = [...sectionList];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    submitSectionOrder(next);
+  };
+
   const isCleaning = (s) => isStepCleaning(s);
   const isPreAssembly = (s) => isStepPreAssembly(s);
 
@@ -298,15 +332,49 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
     const isClean = isCleaning(st);
     const isPre = isPreAssembly(st);
     const isExpanded = expandedStep === st.step_number;
+    const sectionKey = isPre ? "pre_assembly" : isClean ? "cleaning" : "assembly";
+    const sectionList = isPre ? preAssemblySteps : isClean ? cleaningSteps : assemblySteps;
+    const sectionIdx = sectionList.findIndex(item => (item.id && st.id ? item.id === st.id : item.step_number === st.step_number));
+    const canReorder = !searchTerm && sectionList.length > 1 && sectionIdx >= 0 && Boolean(st.id);
 
     return (
-      <Card key={st.step_number || st.id || idx} className={`overflow-hidden transition border ${
-        isPre ? "border-purple-200 bg-purple-50/20" : isClean ? "border-emerald-200 bg-emerald-50/20" : "border-gray-200"
-      }`}>
+      <Card
+        key={st.step_number || st.id || idx}
+        draggable={canReorder && !reordering}
+        onDragStart={(e) => {
+          if (!canReorder) return;
+          setDraggedStep({ id: st.id, sectionKey, index: sectionIdx });
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        onDragOver={(e) => {
+          if (draggedStep && draggedStep.sectionKey === sectionKey && draggedStep.id !== st.id) {
+            e.preventDefault();
+          }
+        }}
+        onDrop={(e) => {
+          if (!draggedStep || draggedStep.sectionKey !== sectionKey || draggedStep.id === st.id) return;
+          e.preventDefault();
+          handleMoveStep(sectionList, draggedStep.index, sectionIdx);
+          setDraggedStep(null);
+        }}
+        onDragEnd={() => setDraggedStep(null)}
+        className={`overflow-hidden transition border ${
+          isPre ? "border-purple-200 bg-purple-50/20" : isClean ? "border-emerald-200 bg-emerald-50/20" : "border-gray-200"
+        } ${draggedStep?.id === st.id ? "opacity-50 ring-2 ring-blue-400" : ""}`}
+      >
         <div
           onClick={() => setExpandedStep(isExpanded ? null : st.step_number)}
-          className="w-full flex items-center gap-3 p-3 text-left touch-target cursor-pointer hover:bg-gray-50/80 transition"
+          className="w-full flex items-center gap-2.5 sm:gap-3 p-3 text-left touch-target cursor-pointer hover:bg-gray-50/80 transition"
         >
+          {canReorder && (
+            <span
+              className="hidden sm:flex text-stone-300 hover:text-stone-500 cursor-grab active:cursor-grabbing flex-shrink-0"
+              title="Arrastra para reordenar dentro de este módulo"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <GripVertical className="w-4 h-4" />
+            </span>
+          )}
           <span className={`w-7 h-7 rounded-full text-white font-bold text-xs flex items-center justify-center flex-shrink-0 shadow-xs ${
             isPre ? "bg-purple-600 ring-2 ring-purple-400/30" : isClean ? "bg-emerald-600 ring-2 ring-emerald-400/30" : "bg-blue-600 ring-2 ring-blue-400/20"
           }`}>
@@ -336,7 +404,29 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
             </div>
             {st.qc_criteria && <p className="text-[10px] text-gray-500 truncate mt-0.5">{st.qc_criteria}</p>}
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {canReorder && (
+              <div className="flex items-center gap-0.5 bg-stone-100 p-0.5 rounded-lg border border-stone-200" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  disabled={sectionIdx <= 0 || reordering}
+                  onClick={() => handleMoveStep(sectionList, sectionIdx, sectionIdx - 1)}
+                  className="p-1.5 rounded-md text-stone-600 hover:bg-white hover:text-blue-600 disabled:opacity-30 disabled:pointer-events-none transition"
+                  title="Subir una posición"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={sectionIdx >= sectionList.length - 1 || reordering}
+                  onClick={() => handleMoveStep(sectionList, sectionIdx, sectionIdx + 1)}
+                  className="p-1.5 rounded-md text-stone-600 hover:bg-white hover:text-blue-600 disabled:opacity-30 disabled:pointer-events-none transition"
+                  title="Bajar una posición"
+                >
+                  <ArrowDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {st.media_url && <ImageIcon className="w-3.5 h-3.5 text-blue-500" />}
             {isExpanded ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
           </div>
@@ -361,6 +451,18 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
                 </span>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
+                {canReorder && sectionIdx > 0 && (
+                  <button
+                    type="button"
+                    disabled={reordering}
+                    onClick={() => handleMoveStep(sectionList, sectionIdx, 0)}
+                    className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white border border-blue-300 text-blue-700 shadow-2xs hover:bg-blue-50 transition flex items-center gap-1"
+                    title="Mover al inicio de este bloque"
+                  >
+                    <ChevronsUp className="w-3 h-3" />
+                    <span>Al inicio</span>
+                  </button>
+                )}
                 <span className="text-[10px] text-gray-500 font-semibold">Mover a:</span>
                 {!isPre && (
                   <button
@@ -1233,11 +1335,16 @@ export default function ChecklistEditorView({ models = [], notify, onRefreshMode
             setEditingItem(null);
           }}
           onSave={async (saved) => {
-            await fetch(`${API_BASE}/models/${selectedModel}/checklist`, {
+            const res = await fetch(`${API_BASE}/models/${selectedModel}/checklist`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(saved)
             });
+            if (!res.ok) {
+              const errData = await res.json().catch(() => ({}));
+              notify?.(errData.detail || "Error al guardar paso", "danger");
+              return;
+            }
             notify("Paso guardado correctamente");
             setEditingItem(null);
             loadSteps();

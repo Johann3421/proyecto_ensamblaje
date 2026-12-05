@@ -10,6 +10,7 @@ export default function IssueReportModal({ data, currentUser, orderId, stationNu
   const [description, setDescription] = useState("");
   const [severity, setSeverity] = useState("CRITICAL");
   const [photoUrl, setPhotoUrl] = useState("");
+  const [confirmRemovePhoto, setConfirmRemovePhoto] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -156,22 +157,44 @@ export default function IssueReportModal({ data, currentUser, orderId, stationNu
                   <div className="p-2 bg-slate-900/90 text-white flex items-center justify-between text-xs">
                     <span className="text-[11px] text-emerald-400 font-medium truncate">✓ Evidencia lista</span>
                     <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCameraOpen(true)}
-                        className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1"
-                      >
-                        <Camera className="w-3 h-3" />
-                        Cambiar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPhotoUrl("")}
-                        className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        Quitar
-                      </button>
+                      {confirmRemovePhoto ? (
+                        <div className="flex items-center gap-1.5 bg-rose-950/90 px-2 py-1 rounded-lg border border-rose-400">
+                          <span className="text-[10px] font-bold text-rose-100">¿Seguro de quitar?</span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemovePhoto(false)}
+                            className="px-2 py-1 bg-slate-700 text-white rounded text-[10px] font-bold"
+                          >
+                            No
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setPhotoUrl(""); setConfirmRemovePhoto(false); }}
+                            className="px-2 py-1 bg-rose-600 text-white rounded text-[10px] font-bold"
+                          >
+                            Sí
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setCameraOpen(true)}
+                            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1"
+                          >
+                            <Camera className="w-3 h-3" />
+                            Cambiar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemovePhoto(true)}
+                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[10px] font-bold transition flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Quitar
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
